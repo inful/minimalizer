@@ -115,6 +115,8 @@ minimalizer [flags] <binary|pattern> [binary|pattern...]
     	print JSON instead of Dockerfile statements
   -ld-cache
     	also copy /etc/ld.so.cache (needed when libraries live outside the loader's default search path)
+  -os-metadata
+    	copy the release file and the package list of the packages that are in the image into the tree (needs --package)
   -package
     	copy the binaries and their libraries into /rootfs, laid out as the image root (write --package=DIR for another folder)
   -stage string
@@ -209,6 +211,47 @@ the `COPY` is always a regular file, and the destination stays the path the
 loader resolved the library to, so the loader finds it under the name it
 expects. Everything is deduplicated by destination path.
 
+## Scanning the image
+
+A `FROM scratch` image holds no distribution, so it holds no release file and
+no package database either. A vulnerability scanner finds nothing in it: it
+does not even know which distribution the image is from.
+
+`--os-metadata` writes what a scanner needs into the tree:
+
+```dockerfile
+FROM debian:bookworm-slim AS tools
+RUN minimalizer --package --os-metadata /bin/bash /usr/bin/curl
+```
+
+The tree holds the file that names the distribution and the package list of
+the packages that are in the image:
+
+```
+/rootfs
+├── etc
+│   ├── debian_version
+│   └── os-release
+└── var
+    └── lib
+        └── dpkg
+            └── status
+```
+
+A scanner reads `/etc/debian_version` for Debian, `/etc/lsb-release` for
+Ubuntu and `/etc/alpine-release` for Alpine, and the package list at
+`/var/lib/dpkg/status` or `/lib/apk/db/installed`.
+
+The list holds only the packages whose files are in the image, so the report
+names the packages the image really carries - `bash`, `curl`, `libc6`,
+`libssl3` - and not `apt` or `dpkg`, which the base image has and the image
+does not. The database of the stage is not copied: the list of the 30
+packages of an image with `bash` and `curl` is 26 KB, the database of the
+stage is 76 KB.
+
+The flag needs `--package`, because the package list is a file the tool
+writes, not a file it copies.
+
 ## Caveats
 
 - Only the libraries that are loaded when the program starts are reported. A
@@ -247,6 +290,15 @@ expects. Everything is deduplicated by destination path.
 - The statements work with every builder - BuildKit, podman, buildah and
   kaniko. kaniko is archived and no longer developed, but it is still in use,
   and it is where this problem came from.
+- The package list of `--os-metadata` holds the packages of the files the
+  tool packaged. A file that is copied into the image by hand is not in it,
+  and the package it came from is not reported.
+- The release file of `--os-metadata` is the one of the stage, so it names
+  the distribution the image was built from, not the contents of the image.
+- The language packages of an app are never in the image: the tool copies
+  binaries and their shared libraries, and nothing else. A jar, a
+  `node_modules` or a Python venv has to be copied by hand, and a scanner
+  finds it only when it is there.
 
 ## Working on the tool
 
