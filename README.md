@@ -257,6 +257,10 @@ of the image above is 7.7 KB, the database of the stage is 75 KB.
 The flag needs `--package`, because the package list is a file the tool
 writes, not a file it copies.
 
+The tool reads the package database of the stage on every run, which takes
+0.17 s in a stage with 205 packages. Package several binaries in one run
+when the stage is big: a pattern covers a folder of them.
+
 ## Caveats
 
 - Only the libraries that are loaded when the program starts are reported. A

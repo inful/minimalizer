@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // The distributions whose package list a scanner reads.
@@ -42,7 +43,7 @@ type osMeta struct {
 // the release file it has, and a stage without a release file by the package
 // database it has, because a scanner reads the same files.
 func detectOSMeta(root string) osMeta {
-	switch id := osReleaseID(filepath.Join(root, osReleaseFile)); id {
+	switch id := releaseValue(filepath.Join(root, osReleaseFile), "ID"); id {
 	case distroDebian:
 		return osMeta{distro: distroDebian, releaseFile: releaseFileDebian, dbSource: dbDpkg, imagePath: dbDpkg}
 	case distroUbuntu:
@@ -84,12 +85,6 @@ func isUbuntu(root string) bool {
 func stageHas(root, path string) bool {
 	_, err := os.Stat(filepath.Join(root, path))
 	return err == nil
-}
-
-// osReleaseID reads the ID of an os-release file. It is empty when the file
-// is not there or holds no ID.
-func osReleaseID(path string) string {
-	return releaseValue(path, "ID")
 }
 
 // releaseValue reads the value of a key of a KEY=VALUE file of the stage,
@@ -385,11 +380,22 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 		return err
 	}
 	if meta.dbSource == "" || !stageHas(root, meta.dbSource) {
+		if existingList(tree, meta.imagePath) != "" {
+			fmt.Fprintf(os.Stderr, "minimalizer: warning: the stage holds no package database; the list the tree holds is the one of an earlier run\n")
+			return nil
+		}
 		fmt.Fprintf(os.Stderr, "minimalizer: warning: the stage holds no package database, a scanner finds no OS packages in the image\n")
 		return nil
 	}
-	// The tree can be filled by more than one run, and it keeps the files of
-	// the runs before it: the list has to name their packages too.
+	// The list is read, merged and written. Two runs that fill the tree at
+	// the same time would each write a list without the packages of the
+	// other, so the tree is locked while that happens.
+	unlock, err := lockTree(tree)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	list = mergePackageLists(existingList(tree, meta.imagePath), list)
 	if strings.TrimSpace(list) == "" {
 		fmt.Fprintf(os.Stderr, "minimalizer: warning: the image holds no package of the stage, a scanner finds no OS packages\n")
@@ -399,8 +405,8 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fmt.Errorf("creating %s: %w", filepath.Dir(dst), err)
 	}
-	if err := os.WriteFile(dst, []byte(list), 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", dst, err)
+	if err := writeList(dst, list); err != nil {
+		return err
 	}
 	packages := len(splitParagraphs(list))
 	if meta.distro == "" {
@@ -409,6 +415,56 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "minimalizer: the image holds %d packages of the %s stage\n", packages, meta.distro)
 	return nil
+}
+
+// lockTree locks the tree, so that two runs that fill it at the same time do
+// not overwrite each other's package list.
+//
+// The lock is on the folder of the tree: it is never renamed, so it holds
+// for as long as the file is open. The lock is advisory - a run that does
+// not ask for it is not stopped - and it is released when the tool is done
+// or when it dies.
+func lockTree(tree string) (func(), error) {
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		return nil, fmt.Errorf("creating %s: %w", tree, err)
+	}
+	d, err := os.Open(tree)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", tree, err)
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		_ = d.Close()
+		return nil, fmt.Errorf("locking %s: %w", tree, err)
+	}
+	return func() {
+		_ = syscall.Flock(int(d.Fd()), syscall.LOCK_UN)
+		_ = d.Close()
+	}, nil
+}
+
+// writeList replaces the package list of the tree.
+//
+// It writes a temporary file next to the list and renames it over it, so a
+// run that is killed never leaves a cut-off list behind: the list is either
+// the old one or the new one. The temporary file of a killed run is removed
+// by the next run, with the other leftovers.
+func writeList(dst, list string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dst), tempPrefix+"*")
+	if err != nil {
+		return fmt.Errorf("creating a temporary file in %s: %w", filepath.Dir(dst), err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.WriteString(list); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing %s: %w", dst, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("writing %s: %w", dst, err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", dst, err)
+	}
+	return os.Rename(tmp.Name(), dst)
 }
 
 // existingList reads the package list the tree already holds. It is empty

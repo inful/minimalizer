@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // stageRoot makes the folder of a stage and gives it back without the links
@@ -189,36 +191,36 @@ func TestReleaseFilesOfAnUnknownStage(t *testing.T) {
 	}
 }
 
-func TestOSReleaseIDReadsTheID(t *testing.T) {
+func TestReleaseValueReadsTheID(t *testing.T) {
 	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "NAME=\"Debian GNU/Linux\"\nID=debian\nVERSION_ID=\"12\"\n")
 
-	if id := osReleaseID(filepath.Join(root, "etc/os-release")); id != "debian" {
-		t.Errorf("osReleaseID() = %q, want %q", id, "debian")
+	if id := releaseValue(filepath.Join(root, "etc/os-release"), "ID"); id != "debian" {
+		t.Errorf("releaseValue() = %q, want %q", id, "debian")
 	}
 }
 
-func TestOSReleaseIDOfAFileThatIsNotThere(t *testing.T) {
-	if id := osReleaseID(filepath.Join(stageRoot(t), "nowhere")); id != "" {
-		t.Errorf("osReleaseID() = %q, want it to be empty", id)
+func TestReleaseValueOfAFileThatIsNotThere(t *testing.T) {
+	if id := releaseValue(filepath.Join(stageRoot(t), "nowhere"), "ID"); id != "" {
+		t.Errorf("releaseValue() = %q, want it to be empty", id)
 	}
 }
 
-func TestOSReleaseIDWithoutAnID(t *testing.T) {
+func TestReleaseValueWithoutTheKey(t *testing.T) {
 	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "NAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\n")
 
-	if id := osReleaseID(filepath.Join(root, "etc/os-release")); id != "" {
-		t.Errorf("osReleaseID() = %q, want it to be empty", id)
+	if id := releaseValue(filepath.Join(root, "etc/os-release"), "ID"); id != "" {
+		t.Errorf("releaseValue() = %q, want it to be empty", id)
 	}
 }
 
-func TestOSReleaseIDOfAnUbuntu(t *testing.T) {
+func TestReleaseValueOfAnUbuntu(t *testing.T) {
 	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "ID=ubuntu\nID_LIKE=debian\n")
 
-	if id := osReleaseID(filepath.Join(root, "etc/os-release")); id != "ubuntu" {
-		t.Errorf("osReleaseID() = %q, want %q", id, "ubuntu")
+	if id := releaseValue(filepath.Join(root, "etc/os-release"), "ID"); id != "ubuntu" {
+		t.Errorf("releaseValue() = %q, want %q", id, "ubuntu")
 	}
 }
 
@@ -655,5 +657,197 @@ func TestPackagedFilesHoldsTheFileBehindALink(t *testing.T) {
 	files := packagedFiles([]lib{{kind: kindLib, dest: link, src: target}}, nil)
 	if !files[target] {
 		t.Errorf("packagedFiles() = %v, want it to hold %q", files, target)
+	}
+}
+
+func TestDetectOSMetaWithoutOSReleaseFindsAlpine(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "etc/alpine-release", "3.20.10\n")
+
+	m := detectOSMeta(root)
+	if m.distro != distroAlpine {
+		t.Errorf("distro = %q, want %q", m.distro, distroAlpine)
+	}
+	if m.releaseFile != releaseFileAlpine {
+		t.Errorf("releaseFile = %q, want %q", m.releaseFile, releaseFileAlpine)
+	}
+	if m.dbSource != dbApk {
+		t.Errorf("dbSource = %q, want %q", m.dbSource, dbApk)
+	}
+}
+
+func TestWriteOSMetadataWritesTheListOfAnApkStage(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "etc/os-release", "ID=alpine\nVERSION_ID=\"3.20.10\"\n")
+	writeStageFile(t, root, "etc/alpine-release", "3.20.10\n")
+	writeStageFile(t, root, "lib/apk/db/installed",
+		"C:Q1aaa=\nP:busybox\nV:1.36.1-r2\nF:bin\nR:busybox\n\n"+
+			"C:Q1bbb=\nP:musl\nV:1.2.5-r0\nF:lib\nR:ld-musl-aarch64.so.1\n\n")
+	tree := stageRoot(t)
+
+	libs := []lib{{kind: kindLib, dest: "/bin/busybox", src: filepath.Join(root, "bin/busybox")}}
+	if err := writeOSMetadata(root, tree, libs, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(tree, "lib/apk/db/installed"))
+	if err != nil {
+		t.Fatalf("the package list is not in the tree: %v", err)
+	}
+	if !strings.Contains(string(data), "P:busybox") {
+		t.Errorf("the package list = %q, want it to hold the busybox package", data)
+	}
+	if strings.Contains(string(data), "P:musl") {
+		t.Errorf("the package list = %q, want it to leave the musl package out", data)
+	}
+}
+
+func TestMergePackageListsTakesThePackageOfTheNewList(t *testing.T) {
+	old := "Package: libc6\nStatus: install ok installed\nVersion: 2.36-9\n"
+	list := "Package: libc6\nStatus: install ok installed\nVersion: 2.36-10\n"
+
+	merged := mergePackageLists(old, list)
+	if strings.Contains(merged, "2.36-9") {
+		t.Errorf("mergePackageLists() = %q, want the version of the old list gone", merged)
+	}
+	if !strings.Contains(merged, "2.36-10") {
+		t.Errorf("mergePackageLists() = %q, want the version of the new list", merged)
+	}
+	if n := strings.Count(merged, "Package: libc6"); n != 1 {
+		t.Errorf("mergePackageLists() holds the package %d times, want once", n)
+	}
+}
+
+func TestMergePackageListsOfAnApkStage(t *testing.T) {
+	old := "C:Q1aaa=\nP:busybox\nV:1.36.1-r2\nF:bin\nR:busybox\n"
+	list := "C:Q1bbb=\nP:busybox\nV:1.36.1-r3\nF:bin\nR:busybox\n"
+
+	merged := mergePackageLists(old, list)
+	if strings.Contains(merged, "1.36.1-r2") {
+		t.Errorf("mergePackageLists() = %q, want the version of the old list gone", merged)
+	}
+	if !strings.Contains(merged, "1.36.1-r3") {
+		t.Errorf("mergePackageLists() = %q, want the version of the new list", merged)
+	}
+	if n := strings.Count(merged, "P:busybox"); n != 1 {
+		t.Errorf("mergePackageLists() holds the package %d times, want once", n)
+	}
+}
+
+func TestLockTreeHoldsTheLockOfTheTree(t *testing.T) {
+	tree := stageRoot(t)
+	unlock, err := lockTree(tree)
+	if err != nil {
+		t.Fatalf("lockTree() error = %v", err)
+	}
+	defer unlock()
+
+	// Another open file of the same folder must not get the lock.
+	d, err := os.Open(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		t.Error("the tree is not locked while the list is written")
+	}
+}
+
+func TestWriteOSMetadataWaitsForTheLockOfTheTree(t *testing.T) {
+	root := dpkgStage(t)
+	writeStageFile(t, root, "bin/bash", "binary")
+	tree := stageRoot(t)
+	libs := []lib{{kind: kindLib, dest: "/bin/bash", src: filepath.Join(root, "bin/bash")}}
+
+	// A run that holds the tree: the tool has to wait for it, or the two
+	// runs would each write a list without the packages of the other.
+	unlock, err := lockTree(tree)
+	if err != nil {
+		t.Fatalf("lockTree() error = %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- writeOSMetadata(root, tree, libs, nil) }()
+	select {
+	case <-done:
+		t.Fatal("writeOSMetadata() wrote the list while another run held the tree")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("writeOSMetadata() error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("writeOSMetadata() did not finish after the lock was released")
+	}
+}
+
+func TestWriteOSMetadataLeavesTheListWhenItCannotReplaceIt(t *testing.T) {
+	root := dpkgStage(t)
+	writeStageFile(t, root, "bin/bash", "binary")
+	tree := stageRoot(t)
+
+	libs := []lib{{kind: kindLib, dest: "/bin/bash", src: filepath.Join(root, "bin/bash")}}
+	if err := writeOSMetadata(root, tree, libs, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	path := filepath.Join(tree, "var/lib/dpkg/status")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The folder of the list cannot take a new file. A list that is written
+	// in place would be cut off by a run that dies half way; one that is
+	// replaced as a whole leaves the old list alone.
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	libs = []lib{{kind: kindLib, dest: "/bin/cp", src: filepath.Join(root, "bin/cp")}}
+	if err := writeOSMetadata(root, tree, libs, nil); err == nil {
+		t.Error("writeOSMetadata() error = nil, want it to say it cannot write the list")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("the list changed after a write that failed:\n%q\nwant\n%q", after, before)
+	}
+}
+
+func TestWriteOSMetadataSaysTheListOfTheTreeStays(t *testing.T) {
+	// A tree an earlier run filled, and a stage without a package database:
+	// the list of the tree is the one of that run, so the image can still
+	// be scanned.
+	root := stageRoot(t)
+	writeStageFile(t, root, "etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n")
+	tree := stageRoot(t)
+	list := filepath.Join(tree, "var/lib/dpkg/status")
+	if err := os.MkdirAll(filepath.Dir(list), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(list, []byte("Package: bash\nStatus: install ok installed\nVersion: 5.2.15-2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := captureStderr(t, func() {
+		if err := writeOSMetadata(root, tree, nil, nil); err != nil {
+			t.Fatalf("writeOSMetadata() error = %v", err)
+		}
+	})
+	if !strings.Contains(out, "the list the tree holds is the one of an earlier run") {
+		t.Errorf("the message = %q, want it to say that the list of the tree stays", out)
+	}
+	data, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Package: bash") {
+		t.Errorf("the list of the tree = %q, want it to be left as it is", data)
 	}
 }
