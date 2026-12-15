@@ -359,3 +359,20 @@ func TestReadELFRefusesAFileThatIsNotThere(t *testing.T) {
 		t.Error("readELF() of a file that does not exist = nil, want an error")
 	}
 }
+
+func TestParseArgsReadsOSMetadata(t *testing.T) {
+	opts, err := parseArgs([]string{"--os-metadata", "--package", "/bin/bash"})
+	if err != nil {
+		t.Fatalf("parseArgs() error = %v", err)
+	}
+	if !opts.osMetadata {
+		t.Error("osMetadata = false, want true")
+	}
+}
+
+func TestValidateRefusesOSMetadataWithoutPackage(t *testing.T) {
+	err := validate(&options{stage: "builder", osMetadata: true})
+	if err == nil || !strings.Contains(err.Error(), "--package") {
+		t.Errorf("validate() error = %v, want it to ask for --package", err)
+	}
+}
