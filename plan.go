@@ -394,6 +394,15 @@ func packageLibs(libs []lib, binaries []string, dir string) (string, error) {
 		// Nothing to copy, so there is no folder to make.
 		return treeAbs, nil
 	}
+	// The tree is locked while it is filled. A second run that filled it at
+	// the same time would remove the temporary files of this one, and would
+	// copy its own files while this one is still at it.
+	unlock, err := lockTree(treeAbs)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	leftovers, err := prepareDir(treeAbs)
 	if err != nil {
 		return "", err

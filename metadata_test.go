@@ -33,54 +33,37 @@ func writeStageFile(t *testing.T, root, path, content string) {
 	}
 }
 
-func TestDetectOSMetaFindsDebian(t *testing.T) {
-	root := stageRoot(t)
-	writeStageFile(t, root, "etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n")
+func TestDetectOSMetaFindsTheDistributionOfOSRelease(t *testing.T) {
+	tests := []struct {
+		name        string
+		osRelease   string
+		distro      string
+		releaseFile string
+		dbSource    string
+	}{
+		{"debian", "ID=debian\nVERSION_ID=\"12\"\n", distroDebian, releaseFileDebian, dbDpkg},
+		{"ubuntu", "ID=ubuntu\nVERSION_ID=\"24.04\"\n", distroUbuntu, releaseFileUbuntu, dbDpkg},
+		{"alpine", "ID=alpine\nVERSION_ID=\"3.20.10\"\n", distroAlpine, releaseFileAlpine, dbApk},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := stageRoot(t)
+			writeStageFile(t, root, "etc/os-release", tc.osRelease)
 
-	m := detectOSMeta(root)
-	if m.distro != distroDebian {
-		t.Errorf("distro = %q, want %q", m.distro, distroDebian)
-	}
-	if m.releaseFile != releaseFileDebian {
-		t.Errorf("releaseFile = %q, want %q", m.releaseFile, releaseFileDebian)
-	}
-	if m.dbSource != dbDpkg {
-		t.Errorf("dbSource = %q, want %q", m.dbSource, dbDpkg)
-	}
-	if m.imagePath != dbDpkg {
-		t.Errorf("imagePath = %q, want %q", m.imagePath, dbDpkg)
-	}
-}
-
-func TestDetectOSMetaFindsUbuntu(t *testing.T) {
-	root := stageRoot(t)
-	writeStageFile(t, root, "etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n")
-
-	m := detectOSMeta(root)
-	if m.distro != distroUbuntu {
-		t.Errorf("distro = %q, want %q", m.distro, distroUbuntu)
-	}
-	if m.releaseFile != releaseFileUbuntu {
-		t.Errorf("releaseFile = %q, want %q", m.releaseFile, releaseFileUbuntu)
-	}
-	if m.dbSource != dbDpkg {
-		t.Errorf("dbSource = %q, want %q", m.dbSource, dbDpkg)
-	}
-}
-
-func TestDetectOSMetaFindsAlpine(t *testing.T) {
-	root := stageRoot(t)
-	writeStageFile(t, root, "etc/os-release", "ID=alpine\nVERSION_ID=\"3.20.10\"\n")
-
-	m := detectOSMeta(root)
-	if m.distro != distroAlpine {
-		t.Errorf("distro = %q, want %q", m.distro, distroAlpine)
-	}
-	if m.releaseFile != releaseFileAlpine {
-		t.Errorf("releaseFile = %q, want %q", m.releaseFile, releaseFileAlpine)
-	}
-	if m.dbSource != dbApk {
-		t.Errorf("dbSource = %q, want %q", m.dbSource, dbApk)
+			m := detectOSMeta(root)
+			if m.distro != tc.distro {
+				t.Errorf("distro = %q, want %q", m.distro, tc.distro)
+			}
+			if m.releaseFile != tc.releaseFile {
+				t.Errorf("releaseFile = %q, want %q", m.releaseFile, tc.releaseFile)
+			}
+			if m.dbSource != tc.dbSource {
+				t.Errorf("dbSource = %q, want %q", m.dbSource, tc.dbSource)
+			}
+			if m.imagePath != tc.dbSource {
+				t.Errorf("imagePath = %q, want %q", m.imagePath, tc.dbSource)
+			}
+		})
 	}
 }
 
@@ -849,5 +832,23 @@ func TestWriteOSMetadataSaysTheListOfTheTreeStays(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "Package: bash") {
 		t.Errorf("the list of the tree = %q, want it to be left as it is", data)
+	}
+}
+
+func TestWriteOSMetadataSaysTheStageHasNoFileLists(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "var/lib/dpkg/status",
+		"Package: bash\nStatus: install ok installed\nArchitecture: amd64\nVersion: 5.2.15-2\n\n")
+	// The file lists of the packages are gone: a stage that slimmed its
+	// package database away. No package can be named then.
+	tree := stageRoot(t)
+
+	out := captureStderr(t, func() {
+		if err := writeOSMetadata(root, tree, nil, nil); err != nil {
+			t.Fatalf("writeOSMetadata() error = %v", err)
+		}
+	})
+	if !strings.Contains(out, "no file lists") {
+		t.Errorf("the message = %q, want it to name the missing file lists", out)
 	}
 }

@@ -357,6 +357,15 @@ func packagedFiles(libs []lib, binaries []string) map[string]bool {
 // root is the stage: "/" in a build, a folder in the tests. The paths of the
 // packaged files are absolute in the stage, so they are absolute in root.
 func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
+	// The tree is locked while the metadata is written into it: the release
+	// files are copied with a temporary file, and a second run that filled
+	// the tree at the same time would remove it.
+	unlock, err := lockTree(tree)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	meta := detectOSMeta(root)
 	for _, path := range meta.releaseFiles() {
 		src := filepath.Join(root, path)
@@ -387,17 +396,13 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 		fmt.Fprintf(os.Stderr, "minimalizer: warning: the stage holds no package database, a scanner finds no OS packages in the image\n")
 		return nil
 	}
-	// The list is read, merged and written. Two runs that fill the tree at
-	// the same time would each write a list without the packages of the
-	// other, so the tree is locked while that happens.
-	unlock, err := lockTree(tree)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
+	// The list is read, merged and written under the lock of the tree.
 	list = mergePackageLists(existingList(tree, meta.imagePath), list)
 	if strings.TrimSpace(list) == "" {
+		if meta.dbSource == dbDpkg && !stageHasFileLists(root) {
+			fmt.Fprintf(os.Stderr, "minimalizer: warning: the stage holds no file lists for its packages, so none of them can be named; a scanner finds no OS packages in the image\n")
+			return nil
+		}
 		fmt.Fprintf(os.Stderr, "minimalizer: warning: the image holds no package of the stage, a scanner finds no OS packages\n")
 		return nil
 	}
@@ -465,6 +470,22 @@ func writeList(dst, list string) error {
 		return fmt.Errorf("writing %s: %w", dst, err)
 	}
 	return os.Rename(tmp.Name(), dst)
+}
+
+// stageHasFileLists reports whether the stage holds the file lists of its
+// dpkg packages. A stage that slimmed its package database away has none,
+// and no package can be named then.
+func stageHasFileLists(root string) bool {
+	entries, err := os.ReadDir(filepath.Join(root, "var/lib/dpkg/info"))
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".list") {
+			return true
+		}
+	}
+	return false
 }
 
 // existingList reads the package list the tree already holds. It is empty
