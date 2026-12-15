@@ -63,6 +63,7 @@ type options struct {
 	ldCache     bool
 	asJSON      bool
 	packageDir  string // empty means: do not package
+	osMetadata  bool   // write the metadata of the image into the tree
 	binaries    []string
 	showVersion bool
 }
@@ -78,6 +79,7 @@ func parseArgs(args []string) (*options, error) {
 	stage := fs.String("stage", "builder", "name of the source stage used in COPY --from")
 	ldCache := fs.Bool("ld-cache", false, "also copy /etc/ld.so.cache (needed when libraries live outside the loader's default search path)")
 	asJSON := fs.Bool("json", false, "print JSON instead of Dockerfile statements")
+	osMeta := fs.Bool("os-metadata", false, "copy the release file and the package list of the packages that are in the image into the tree (needs --package)")
 	pkg := &packageFlag{}
 	fs.Var(pkg, "package", "copy the binaries and their libraries into "+defaultRootfs+", laid out as the image root (write --package=DIR for another folder)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -88,6 +90,7 @@ func parseArgs(args []string) (*options, error) {
 	opts.stage = *stage
 	opts.ldCache = *ldCache
 	opts.asJSON = *asJSON
+	opts.osMetadata = *osMeta
 	opts.showVersion = *showVersion
 	opts.binaries = fs.Args()
 	if pkg.set {
@@ -117,6 +120,11 @@ func validate(opts *options) error {
 		// is stricter than the one for a Dockerfile line, so it answers
 		// for every character a stage name may not hold.
 		return fmt.Errorf("the stage name %q is not a Docker stage name (letters, digits, _ . and - only)", opts.stage)
+	}
+	if opts.osMetadata && opts.packageDir == "" {
+		// The package list is a file the tool writes, so it needs the
+		// tree the tool writes into.
+		return errors.New("--os-metadata needs --package: the package list is written into the tree")
 	}
 	if opts.packageDir != "" {
 		// The folder goes into a COPY statement, so it must not be able
@@ -305,6 +313,9 @@ func main() {
 	case opts.packageDir != "":
 		var abs string
 		abs, err = packageLibs(libs, opts.binaries, opts.packageDir)
+		if err == nil && opts.osMetadata {
+			err = writeOSMetadata("/", abs, libs, opts.binaries)
+		}
 		if err == nil {
 			err = writePackage(os.Stdout, libs, opts.binaries, abs, opts.stage)
 		}
