@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveFollowsSymlinks(t *testing.T) {
@@ -811,5 +812,49 @@ func TestWriteJSON(t *testing.T) {
 	}
 	if l.Copy != "COPY --from=builder /usr/lib/libc-2.36.so /lib/libc.so.6" {
 		t.Errorf("copy = %q", l.Copy)
+	}
+}
+
+func TestPackageLibsWaitsForTheLockOfTheTree(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "app")
+	if err := os.WriteFile(bin, []byte("elf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(dir, "rootfs")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// A run that holds the tree: this one has to wait for it. Otherwise it
+	// would remove the temporary files of the run that holds it, and would
+	// miss its packages in the list.
+	unlock, err := lockTree(tree)
+	if err != nil {
+		t.Fatalf("lockTree() error = %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := packageLibs(nil, []string{bin}, tree)
+		done <- err
+	}()
+	select {
+	case <-done:
+		t.Fatal("packageLibs() filled the tree while another run held it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("packageLibs() error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("packageLibs() did not finish after the lock was released")
+	}
+	// the tree holds the binary of the run that waited
+	if _, err := os.Stat(filepath.Join(tree, bin)); err != nil {
+		t.Errorf("the binary is not in the tree: %v", err)
 	}
 }
