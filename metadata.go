@@ -235,3 +235,45 @@ func anyOwned(owned []string, res *resolver, files map[string]bool) bool {
 	}
 	return false
 }
+
+// apkList returns the paragraphs of the apk packages that own a file of the
+// image, as they are in the database of the stage.
+//
+// The database holds one paragraph per package. The fields are on lines of
+// their own: F names a folder and every R after it names a file in it.
+func apkList(root string, files map[string]bool) (string, error) {
+	data, err := os.ReadFile(filepath.Join(root, dbApk))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading the package database: %w", err)
+	}
+	res := newResolver(root)
+	kept := make([]string, 0, len(files))
+	for _, paragraph := range strings.Split(string(data), "\n\n") {
+		if !apkOwns(paragraph, res, files) {
+			continue
+		}
+		kept = append(kept, paragraph)
+	}
+	return strings.Join(kept, "\n\n"), nil
+}
+
+// apkOwns reports whether the package of a paragraph owns a file of the
+// image.
+func apkOwns(paragraph string, res *resolver, files map[string]bool) bool {
+	dir := ""
+	for _, line := range strings.Split(paragraph, "\n") {
+		switch {
+		case strings.HasPrefix(line, "F:"):
+			dir = line[2:]
+		case strings.HasPrefix(line, "R:"):
+			path := filepath.Join(dir, line[2:])
+			if files[res.real(path)] {
+				return true
+			}
+		}
+	}
+	return false
+}

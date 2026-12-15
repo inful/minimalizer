@@ -276,3 +276,62 @@ func TestDpkgListWithoutADatabase(t *testing.T) {
 		t.Errorf("dpkgList() = %q, want it to be empty", list)
 	}
 }
+
+func TestApkListKeepsThePackagesOfTheImage(t *testing.T) {
+	root := stageRoot(t)
+	installed := "C:Q1aaa=\nP:busybox\nV:1.36.1-r2\nF:bin\nR:busybox\n\n" +
+		"C:Q1bbb=\nP:musl\nV:1.2.5-r0\nF:lib\nR:ld-musl-aarch64.so.1\n\n"
+	writeStageFile(t, root, "lib/apk/db/installed", installed)
+	files := map[string]bool{filepath.Join(root, "bin/busybox"): true}
+
+	list, err := apkList(root, files)
+	if err != nil {
+		t.Fatalf("apkList() error = %v", err)
+	}
+	if !strings.Contains(list, "P:busybox") {
+		t.Errorf("apkList() = %q, want it to hold the busybox package", list)
+	}
+	if strings.Contains(list, "P:musl") {
+		t.Errorf("apkList() = %q, want it to leave the musl package out", list)
+	}
+}
+
+func TestApkListUsesTheFolderOfTheFile(t *testing.T) {
+	root := stageRoot(t)
+	installed := "C:Q1ccc=\nP:curl\nV:8.8.0-r0\nF:usr/bin\nR:curl\n\n"
+	writeStageFile(t, root, "lib/apk/db/installed", installed)
+	files := map[string]bool{filepath.Join(root, "usr/bin/curl"): true}
+
+	list, err := apkList(root, files)
+	if err != nil {
+		t.Fatalf("apkList() error = %v", err)
+	}
+	if !strings.Contains(list, "P:curl") {
+		t.Errorf("apkList() = %q, want it to hold the curl package", list)
+	}
+}
+
+func TestApkListKeepsTheParagraphAsItIs(t *testing.T) {
+	root := stageRoot(t)
+	installed := "C:Q1ddd=\nP:busybox\nV:1.36.1-r2\nF:bin\nR:busybox\n"
+	writeStageFile(t, root, "lib/apk/db/installed", installed)
+	files := map[string]bool{filepath.Join(root, "bin/busybox"): true}
+
+	list, err := apkList(root, files)
+	if err != nil {
+		t.Fatalf("apkList() error = %v", err)
+	}
+	if !strings.Contains(list, "V:1.36.1-r2") {
+		t.Errorf("apkList() = %q, want it to keep the fields of the package", list)
+	}
+}
+
+func TestApkListWithoutADatabase(t *testing.T) {
+	list, err := apkList(stageRoot(t), map[string]bool{})
+	if err != nil {
+		t.Fatalf("apkList() error = %v", err)
+	}
+	if list != "" {
+		t.Errorf("apkList() = %q, want it to be empty", list)
+	}
+}
