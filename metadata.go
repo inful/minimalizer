@@ -277,3 +277,91 @@ func apkOwns(paragraph string, res *resolver, files map[string]bool) bool {
 	}
 	return false
 }
+
+// packageList returns the package list of the packages that are in the
+// image. It is empty when the stage holds no package database.
+func (m osMeta) packageList(root string, files map[string]bool) (string, error) {
+	switch m.distro {
+	case distroDebian, distroUbuntu:
+		return dpkgList(root, files)
+	case distroAlpine:
+		return apkList(root, files)
+	default:
+		return "", nil
+	}
+}
+
+// packagedFiles is the set of the files that are in the image: the path of
+// every one of them in the stage and the path of the file it names.
+//
+// The library keeps the path the loader looks for and the path of the file
+// behind it. A scanner compares the files of the image with the files of
+// the database, and a link is a file of its own.
+func packagedFiles(libs []lib, binaries []string) map[string]bool {
+	files := map[string]bool{}
+	add := func(path string) {
+		if path == "" {
+			return
+		}
+		files[path] = true
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			files[resolved] = true
+		}
+	}
+	for _, l := range libs {
+		add(l.dest)
+		add(l.src)
+	}
+	for _, bin := range binaries {
+		abs, err := filepath.Abs(bin)
+		if err != nil {
+			continue
+		}
+		add(abs)
+	}
+	return files
+}
+
+// writeOSMetadata writes the release files and the package list into the
+// tree, so a scanner can find the distribution and the packages of the
+// image.
+//
+// A stage without a package database is not an error: the release file is
+// still written, and the tool says that a scanner finds no packages.
+func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
+	meta := detectOSMeta(root)
+	for _, path := range meta.releaseFiles() {
+		src := filepath.Join(root, path)
+		if _, err := os.Stat(src); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("cannot stat %s: %w", src, err)
+		}
+		dst := filepath.Join(tree, path)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return fmt.Errorf("creating %s: %w", filepath.Dir(dst), err)
+		}
+		if err := copyFile(src, dst); err != nil {
+			return fmt.Errorf("copying %s: %w", src, err)
+		}
+	}
+
+	list, err := meta.packageList(root, packagedFiles(libs, binaries))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(list) == "" {
+		fmt.Fprintf(os.Stderr, "minimalizer: warning: the image holds no package of the stage, a scanner finds no OS packages\n")
+		return nil
+	}
+	dst := filepath.Join(tree, meta.imagePath)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", filepath.Dir(dst), err)
+	}
+	if err := os.WriteFile(dst, []byte(list), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", dst, err)
+	}
+	fmt.Fprintf(os.Stderr, "minimalizer: the image holds %d packages of the %s stage\n", len(strings.Split(list, "\n\n")), meta.distro)
+	return nil
+}

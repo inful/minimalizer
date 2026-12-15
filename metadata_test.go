@@ -335,3 +335,126 @@ func TestApkListWithoutADatabase(t *testing.T) {
 		t.Errorf("apkList() = %q, want it to be empty", list)
 	}
 }
+
+func TestWriteOSMetadataWritesTheReleaseFilesAndThePackageList(t *testing.T) {
+	root := dpkgStage(t)
+	writeStageFile(t, root, "etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n")
+	writeStageFile(t, root, "etc/debian_version", "12.15\n")
+	writeStageFile(t, root, "bin/bash", "binary")
+	tree := stageRoot(t)
+
+	libs := []lib{{kind: kindLib, soname: "libc.so.6", dest: "/lib/libc.so.6", src: filepath.Join(root, "bin/bash")}}
+	if err := writeOSMetadata(root, tree, libs, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+
+	for _, path := range []string{"etc/os-release", "etc/debian_version", "var/lib/dpkg/status"} {
+		if _, err := os.Stat(filepath.Join(tree, path)); err != nil {
+			t.Errorf("%s is not in the tree: %v", path, err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(tree, "var/lib/dpkg/status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Package: bash") {
+		t.Errorf("the package list = %q, want it to hold the bash package", data)
+	}
+	if strings.Contains(string(data), "Package: apt") {
+		t.Errorf("the package list = %q, want it to leave the apt package out", data)
+	}
+}
+
+func TestWriteOSMetadataCopiesTheReleaseFile(t *testing.T) {
+	root := dpkgStage(t)
+	writeStageFile(t, root, "etc/debian_version", "12.15\n")
+	tree := stageRoot(t)
+
+	if err := writeOSMetadata(root, tree, nil, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(tree, "etc/debian_version"))
+	if err != nil {
+		t.Fatalf("etc/debian_version is not in the tree: %v", err)
+	}
+	if string(data) != "12.15\n" {
+		t.Errorf("etc/debian_version = %q, want %q", data, "12.15\n")
+	}
+}
+
+func TestWriteOSMetadataWithoutADatabase(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n")
+	tree := stageRoot(t)
+
+	if err := writeOSMetadata(root, tree, nil, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "var/lib/dpkg/status")); !os.IsNotExist(err) {
+		t.Errorf("the package list is in the tree, want it to be left out: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "etc/os-release")); err != nil {
+		t.Errorf("etc/os-release is not in the tree: %v", err)
+	}
+}
+
+func TestWriteOSMetadataWritesNoEmptyPackageList(t *testing.T) {
+	root := dpkgStage(t)
+	tree := stageRoot(t)
+
+	// Nothing of the stage is in the image.
+	if err := writeOSMetadata(root, tree, nil, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "var/lib/dpkg/status")); !os.IsNotExist(err) {
+		t.Errorf("the package list is in the tree, want it to be left out: %v", err)
+	}
+}
+
+func TestWriteOSMetadataOfAnUnknownStage(t *testing.T) {
+	tree := stageRoot(t)
+
+	if err := writeOSMetadata(stageRoot(t), tree, nil, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "var/lib/dpkg/status")); !os.IsNotExist(err) {
+		t.Errorf("the package list is in the tree, want it to be left out: %v", err)
+	}
+}
+
+func TestPackagedFilesHoldsTheLibrariesAndTheBinaries(t *testing.T) {
+	root := stageRoot(t)
+	library := filepath.Join(root, "usr/lib/libc.so.6")
+	bin := filepath.Join(root, "bin/bash")
+	files := packagedFiles([]lib{{kind: kindLib, dest: "/lib/libc.so.6", src: library}}, []string{bin})
+
+	if !files[library] {
+		t.Errorf("packagedFiles() = %v, want it to hold %q", files, library)
+	}
+	if !files[bin] {
+		t.Errorf("packagedFiles() = %v, want it to hold %q", files, bin)
+	}
+}
+
+func TestPackagedFilesHoldsTheFileBehindALink(t *testing.T) {
+	root := stageRoot(t)
+	target := filepath.Join(root, "usr/lib/libc.so.6")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("elf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "lib/libc.so.6")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	files := packagedFiles([]lib{{kind: kindLib, dest: link, src: target}}, nil)
+	if !files[target] {
+		t.Errorf("packagedFiles() = %v, want it to hold %q", files, target)
+	}
+}

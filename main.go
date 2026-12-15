@@ -313,6 +313,9 @@ func main() {
 	case opts.packageDir != "":
 		var abs string
 		abs, err = packageLibs(libs, opts.binaries, opts.packageDir)
+		if err == nil && opts.osMetadata {
+			err = writeOSMetadata("/", abs, libs, opts.binaries)
+		}
 		if err == nil {
 			err = writePackage(os.Stdout, libs, opts.binaries, abs, opts.stage)
 		}
