@@ -221,7 +221,8 @@ does not even know which distribution the image is from.
 
 ```dockerfile
 FROM debian:bookworm-slim AS tools
-RUN minimalizer --package --os-metadata /bin/bash /usr/bin/curl
+COPY --from=ghcr.io/inful/minimalizer:latest /minimalizer /usr/local/bin/minimalizer
+RUN minimalizer --package --os-metadata /bin/bash /bin/cp
 ```
 
 The tree holds the file that names the distribution and the package list of
@@ -243,11 +244,10 @@ Ubuntu and `/etc/alpine-release` for Alpine, and the package list at
 `/var/lib/dpkg/status` or `/lib/apk/db/installed`.
 
 The list holds only the packages whose files are in the image, so the report
-names the packages the image really carries - `bash`, `curl`, `libc6`,
-`libssl3` - and not `apt` or `dpkg`, which the base image has and the image
-does not. The database of the stage is not copied: the list of the 30
-packages of an image with `bash` and `curl` is 26 KB, the database of the
-stage is 76 KB.
+names the packages the image really carries - `bash`, `coreutils`, `libc6`,
+`libtinfo6` - and not `apt` or `dpkg`, which the base image has and the image
+does not. The database of the stage is not copied: the list of the 8 packages
+of the image above is 7.7 KB, the database of the stage is 75 KB.
 
 The flag needs `--package`, because the package list is a file the tool
 writes, not a file it copies.

@@ -103,6 +103,69 @@ func TestDetectOSMetaOfAnUnknownStage(t *testing.T) {
 	if m.releaseFile != "" {
 		t.Errorf("releaseFile = %q, want it to be empty", m.releaseFile)
 	}
+	if m.dbSource != "" {
+		t.Errorf("dbSource = %q, want it to be empty", m.dbSource)
+	}
+}
+
+func TestDetectOSMetaNamesTheDistributionByItsDatabase(t *testing.T) {
+	root := stageRoot(t)
+	// A stage without a release file but with a package database: the
+	// database names the distribution, so the image can still be scanned.
+	writeStageFile(t, root, "var/lib/dpkg/status", "Package: bash\nStatus: install ok installed\n\n")
+
+	m := detectOSMeta(root)
+	if m.dbSource != dbDpkg {
+		t.Errorf("dbSource = %q, want %q", m.dbSource, dbDpkg)
+	}
+	if m.imagePath != dbDpkg {
+		t.Errorf("imagePath = %q, want %q", m.imagePath, dbDpkg)
+	}
+	if m.releaseFile != "" {
+		t.Errorf("releaseFile = %q, want it to be empty", m.releaseFile)
+	}
+}
+
+func TestDetectOSMetaNamesAlpineByItsDatabase(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "lib/apk/db/installed", "C:Q1aaa=\nP:busybox\nV:1.36.1-r2\n\n")
+
+	m := detectOSMeta(root)
+	if m.dbSource != dbApk {
+		t.Errorf("dbSource = %q, want %q", m.dbSource, dbApk)
+	}
+}
+
+func TestDetectOSMetaOfAnUbuntuWithoutOSRelease(t *testing.T) {
+	root := stageRoot(t)
+	// An Ubuntu holds /etc/debian_version too, and it says "trixie/sid".
+	// The lsb-release names it, so it is read first.
+	writeStageFile(t, root, "etc/lsb-release", "DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE=24.04\n")
+	writeStageFile(t, root, "etc/debian_version", "trixie/sid\n")
+
+	m := detectOSMeta(root)
+	if m.distro != distroUbuntu {
+		t.Errorf("distro = %q, want %q", m.distro, distroUbuntu)
+	}
+	if m.releaseFile != releaseFileUbuntu {
+		t.Errorf("releaseFile = %q, want %q", m.releaseFile, releaseFileUbuntu)
+	}
+}
+
+func TestDetectOSMetaOfADistributionThatIsNotUbuntu(t *testing.T) {
+	root := stageRoot(t)
+	// Every distribution of the Ubuntu family ships an lsb-release, and
+	// only Ubuntu says so in it.
+	writeStageFile(t, root, "etc/lsb-release", "DISTRIB_ID=LinuxMint\nDISTRIB_RELEASE=22\n")
+	writeStageFile(t, root, "var/lib/dpkg/status", "Package: bash\nStatus: install ok installed\n\n")
+
+	m := detectOSMeta(root)
+	if m.distro == distroUbuntu {
+		t.Error("distro = ubuntu, want it to be something else")
+	}
+	if m.dbSource != dbDpkg {
+		t.Errorf("dbSource = %q, want %q", m.dbSource, dbDpkg)
+	}
 }
 
 func TestReleaseFilesHoldTheReleaseFileAndOSRelease(t *testing.T) {
@@ -419,6 +482,48 @@ func TestWriteOSMetadataOfAnUnknownStage(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(tree, "var/lib/dpkg/status")); !os.IsNotExist(err) {
 		t.Errorf("the package list is in the tree, want it to be left out: %v", err)
+	}
+}
+
+func TestWriteOSMetadataWritesThePackageListWithoutAReleaseFile(t *testing.T) {
+	root := dpkgStage(t)
+	tree := stageRoot(t)
+
+	// The stage has no release file, only the package database. The
+	// packages are what a scanner needs, so the list is written anyway.
+	libs := []lib{{kind: kindLib, dest: "/bin/bash", src: filepath.Join(root, "bin/bash")}}
+	if err := writeOSMetadata(root, tree, libs, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(tree, "var/lib/dpkg/status"))
+	if err != nil {
+		t.Fatalf("the package list is not in the tree: %v", err)
+	}
+	if !strings.Contains(string(data), "Package: bash") {
+		t.Errorf("the package list = %q, want it to hold the bash package", data)
+	}
+}
+
+func TestTheTreeOfAPackageRun(t *testing.T) {
+	// The sequence of main(): the binaries and their libraries into the
+	// tree, and the metadata of the image into it.
+	root := dpkgStage(t)
+	writeStageFile(t, root, "etc/debian_version", "12.15\n")
+	writeStageFile(t, root, "bin/bash", "binary")
+	tree := stageRoot(t)
+
+	bin := filepath.Join(root, "bin/bash")
+	libs := []lib{{kind: kindLib, dest: "/bin/bash", src: bin}}
+	if _, err := packageLibs(libs, []string{bin}, tree); err != nil {
+		t.Fatalf("packageLibs() error = %v", err)
+	}
+	if err := writeOSMetadata(root, tree, libs, []string{bin}); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	for _, path := range []string{"etc/debian_version", "var/lib/dpkg/status"} {
+		if _, err := os.Stat(filepath.Join(tree, path)); err != nil {
+			t.Errorf("%s is not in the tree: %v", path, err)
+		}
 	}
 }
 

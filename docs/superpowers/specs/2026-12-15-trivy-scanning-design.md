@@ -46,8 +46,8 @@ Total: 39 (UNKNOWN: 2, LOW: 12, MEDIUM: 23, HIGH: 2, CRITICAL: 0)
 - The report names the packages that are in the image, not the whole base
   image. `apt` is not in a minimalizer image, so it must not be reported.
 - The tree grows by the list of the packages it holds, not by the size of the
-  package database of the stage: 26 KB for the 30 packages of an image with
-  `bash` and `curl`, against 76 KB for the database of `debian:bookworm-slim`.
+  package database of the stage: 7.7 KB for the 8 packages of an image with
+  `bash` and `cp`, against 75 KB for the database of `debian:bookworm-slim`.
 
 ## Non-goals
 
@@ -72,7 +72,10 @@ plain mode only prints `COPY` statements for files that already exist. With
 ### What it does
 
 1. Reads `/etc/os-release` of the stage to know the distribution. When the
-   file is missing, the package database that is there names it.
+   file is missing, the release file of the stage names it, and when that is
+   missing too, the package database that is there names it - the packages
+   are what a scanner needs, so a stage without a release file still gives
+   an image that can be scanned.
 2. Copies the release file of that distribution into the tree, and
    `/etc/os-release` as well:
    - Debian: `/etc/debian_version`

@@ -39,7 +39,8 @@ type osMeta struct {
 // stage: "/" in a build, a folder in the tests.
 //
 // The ID of /etc/os-release names it. A stage without that file is told by
-// the release file it has, because a scanner reads the same files.
+// the release file it has, and a stage without a release file by the package
+// database it has, because a scanner reads the same files.
 func detectOSMeta(root string) osMeta {
 	switch id := osReleaseID(filepath.Join(root, osReleaseFile)); id {
 	case distroDebian:
@@ -49,27 +50,49 @@ func detectOSMeta(root string) osMeta {
 	case distroAlpine:
 		return osMeta{distro: distroAlpine, releaseFile: releaseFileAlpine, dbSource: dbApk, imagePath: dbApk}
 	}
-	// Without the ID, the release file of the stage names it.
-	candidates := []struct {
-		path   string
-		distro string
-		db     string
-	}{
-		{releaseFileDebian, distroDebian, dbDpkg},
-		{releaseFileUbuntu, distroUbuntu, dbDpkg},
-		{releaseFileAlpine, distroAlpine, dbApk},
+	// Without the ID, the release file of the stage names it. The lsb-release
+	// comes first: an Ubuntu holds a debian_version too, and it says
+	// "trixie/sid".
+	if isUbuntu(root) {
+		return osMeta{distro: distroUbuntu, releaseFile: releaseFileUbuntu, dbSource: dbDpkg, imagePath: dbDpkg}
 	}
-	for _, candidate := range candidates {
-		if _, err := os.Stat(filepath.Join(root, candidate.path)); err == nil {
-			return osMeta{
-				distro:      candidate.distro,
-				releaseFile: candidate.path,
-				dbSource:    candidate.db,
-				imagePath:   candidate.db,
-			}
-		}
+	if stageHas(root, releaseFileDebian) {
+		return osMeta{distro: distroDebian, releaseFile: releaseFileDebian, dbSource: dbDpkg, imagePath: dbDpkg}
+	}
+	if stageHas(root, releaseFileAlpine) {
+		return osMeta{distro: distroAlpine, releaseFile: releaseFileAlpine, dbSource: dbApk, imagePath: dbApk}
+	}
+	// Without a release file, the package database of the stage names it.
+	// The image can still be scanned: the packages are what a scanner needs.
+	if stageHas(root, dbDpkg) {
+		return osMeta{dbSource: dbDpkg, imagePath: dbDpkg}
+	}
+	if stageHas(root, dbApk) {
+		return osMeta{dbSource: dbApk, imagePath: dbApk}
 	}
 	return osMeta{}
+}
+
+// isUbuntu reports whether the stage holds the lsb-release of an Ubuntu.
+// Every distribution of the Ubuntu family ships one, and only Ubuntu says
+// so in it.
+func isUbuntu(root string) bool {
+	data, err := os.ReadFile(filepath.Join(root, releaseFileUbuntu))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "DISTRIB_ID=Ubuntu" {
+			return true
+		}
+	}
+	return false
+}
+
+// stageHas reports whether the stage holds a file.
+func stageHas(root, path string) bool {
+	_, err := os.Stat(filepath.Join(root, path))
+	return err == nil
 }
 
 // osReleaseID reads the ID of an os-release file. It is empty when the file
@@ -281,10 +304,10 @@ func apkOwns(paragraph string, res *resolver, files map[string]bool) bool {
 // packageList returns the package list of the packages that are in the
 // image. It is empty when the stage holds no package database.
 func (m osMeta) packageList(root string, files map[string]bool) (string, error) {
-	switch m.distro {
-	case distroDebian, distroUbuntu:
+	switch m.dbSource {
+	case dbDpkg:
 		return dpkgList(root, files)
-	case distroAlpine:
+	case dbApk:
 		return apkList(root, files)
 	default:
 		return "", nil
@@ -352,6 +375,10 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 		return err
 	}
 	if strings.TrimSpace(list) == "" {
+		if meta.dbSource == "" {
+			fmt.Fprintf(os.Stderr, "minimalizer: warning: the stage holds no package database, a scanner finds no OS packages in the image\n")
+			return nil
+		}
 		fmt.Fprintf(os.Stderr, "minimalizer: warning: the image holds no package of the stage, a scanner finds no OS packages\n")
 		return nil
 	}
@@ -362,6 +389,11 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 	if err := os.WriteFile(dst, []byte(list), 0o644); err != nil {
 		return fmt.Errorf("writing %s: %w", dst, err)
 	}
-	fmt.Fprintf(os.Stderr, "minimalizer: the image holds %d packages of the %s stage\n", len(strings.Split(list, "\n\n")), meta.distro)
+	packages := len(strings.Split(list, "\n\n"))
+	if meta.distro == "" {
+		fmt.Fprintf(os.Stderr, "minimalizer: the image holds %d packages of the stage\n", packages)
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "minimalizer: the image holds %d packages of the %s stage\n", packages, meta.distro)
 	return nil
 }
