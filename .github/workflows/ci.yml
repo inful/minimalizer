@@ -171,7 +171,7 @@ jobs:
           {
             echo "FROM debian:bookworm-slim AS builder"
             echo "COPY minimalizer /usr/local/bin/minimalizer"
-            echo "RUN minimalizer --package=/rootfs '/bin/ls*'"
+            echo "RUN minimalizer --package=/rootfs --os-metadata '/bin/ls*'"
             echo "FROM scratch"
             cat copy.txt
             echo 'ENTRYPOINT ["/bin/ls"]'
@@ -179,6 +179,9 @@ jobs:
           docker build -t minimalizer-e2e .
           # the image has to run: the binary and its libraries are in it
           docker run --rm minimalizer-e2e /bin/ls
+          # and a scanner has to be able to read it: the package list of the
+          # image has to be in it. ls fails when the file is not there.
+          docker run --rm minimalizer-e2e /bin/ls /var/lib/dpkg/status
 
       - name: Build the image from the statements of the default mode
         # The default mode prints one COPY per library. That mode is built
