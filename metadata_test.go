@@ -3,8 +3,21 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// stageRoot makes the folder of a stage and gives it back without the links
+// in it: the folder of a test can live behind one, and the tool resolves
+// the folders of the stage.
+func stageRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
 
 // writeStageFile writes a file of a stage and makes the folders it needs.
 func writeStageFile(t *testing.T, root, path, content string) {
@@ -19,7 +32,7 @@ func writeStageFile(t *testing.T, root, path, content string) {
 }
 
 func TestDetectOSMetaFindsDebian(t *testing.T) {
-	root := t.TempDir()
+	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n")
 
 	m := detectOSMeta(root)
@@ -38,7 +51,7 @@ func TestDetectOSMetaFindsDebian(t *testing.T) {
 }
 
 func TestDetectOSMetaFindsUbuntu(t *testing.T) {
-	root := t.TempDir()
+	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n")
 
 	m := detectOSMeta(root)
@@ -54,7 +67,7 @@ func TestDetectOSMetaFindsUbuntu(t *testing.T) {
 }
 
 func TestDetectOSMetaFindsAlpine(t *testing.T) {
-	root := t.TempDir()
+	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "ID=alpine\nVERSION_ID=\"3.20.10\"\n")
 
 	m := detectOSMeta(root)
@@ -70,7 +83,7 @@ func TestDetectOSMetaFindsAlpine(t *testing.T) {
 }
 
 func TestDetectOSMetaWithoutOSRelease(t *testing.T) {
-	root := t.TempDir()
+	root := stageRoot(t)
 	writeStageFile(t, root, "etc/debian_version", "12.15\n")
 
 	m := detectOSMeta(root)
@@ -83,7 +96,7 @@ func TestDetectOSMetaWithoutOSRelease(t *testing.T) {
 }
 
 func TestDetectOSMetaOfAnUnknownStage(t *testing.T) {
-	m := detectOSMeta(t.TempDir())
+	m := detectOSMeta(stageRoot(t))
 	if m.distro != "" {
 		t.Errorf("distro = %q, want it to be empty", m.distro)
 	}
@@ -114,7 +127,7 @@ func TestReleaseFilesOfAnUnknownStage(t *testing.T) {
 }
 
 func TestOSReleaseIDReadsTheID(t *testing.T) {
-	root := t.TempDir()
+	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "NAME=\"Debian GNU/Linux\"\nID=debian\nVERSION_ID=\"12\"\n")
 
 	if id := osReleaseID(filepath.Join(root, "etc/os-release")); id != "debian" {
@@ -123,13 +136,13 @@ func TestOSReleaseIDReadsTheID(t *testing.T) {
 }
 
 func TestOSReleaseIDOfAFileThatIsNotThere(t *testing.T) {
-	if id := osReleaseID(filepath.Join(t.TempDir(), "nowhere")); id != "" {
+	if id := osReleaseID(filepath.Join(stageRoot(t), "nowhere")); id != "" {
 		t.Errorf("osReleaseID() = %q, want it to be empty", id)
 	}
 }
 
 func TestOSReleaseIDWithoutAnID(t *testing.T) {
-	root := t.TempDir()
+	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "NAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\n")
 
 	if id := osReleaseID(filepath.Join(root, "etc/os-release")); id != "" {
@@ -138,10 +151,128 @@ func TestOSReleaseIDWithoutAnID(t *testing.T) {
 }
 
 func TestOSReleaseIDOfAnUbuntu(t *testing.T) {
-	root := t.TempDir()
+	root := stageRoot(t)
 	writeStageFile(t, root, "etc/os-release", "ID=ubuntu\nID_LIKE=debian\n")
 
 	if id := osReleaseID(filepath.Join(root, "etc/os-release")); id != "ubuntu" {
 		t.Errorf("osReleaseID() = %q, want %q", id, "ubuntu")
+	}
+}
+
+// dpkgStage makes a stage with a package database of three packages: bash,
+// which owns /bin/bash, coreutils, which owns /bin/cp, and apt, which owns
+// /usr/bin/apt.
+func dpkgStage(t *testing.T) string {
+	t.Helper()
+	root := stageRoot(t)
+	status := "Package: bash\nStatus: install ok installed\nArchitecture: amd64\nVersion: 5.2.15-2\n\n" +
+		"Package: coreutils\nStatus: install ok installed\nArchitecture: amd64\nVersion: 9.1-1\n\n" +
+		"Package: apt\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.6.1\n\n"
+	writeStageFile(t, root, "var/lib/dpkg/status", status)
+	writeStageFile(t, root, "var/lib/dpkg/info/bash.list", "/bin/bash\n/bin/sh\n")
+	writeStageFile(t, root, "var/lib/dpkg/info/coreutils.list", "/bin/cp\n")
+	writeStageFile(t, root, "var/lib/dpkg/info/apt.list", "/usr/bin/apt\n")
+	return root
+}
+
+func TestDpkgListKeepsThePackagesOfTheImage(t *testing.T) {
+	root := dpkgStage(t)
+	// The image holds /bin/bash and nothing else of the stage.
+	files := map[string]bool{filepath.Join(root, "bin/bash"): true}
+
+	list, err := dpkgList(root, files)
+	if err != nil {
+		t.Fatalf("dpkgList() error = %v", err)
+	}
+	if !strings.Contains(list, "Package: bash") {
+		t.Errorf("dpkgList() = %q, want it to hold the bash package", list)
+	}
+	if strings.Contains(list, "Package: coreutils") {
+		t.Errorf("dpkgList() = %q, want it to leave the coreutils package out", list)
+	}
+	if strings.Contains(list, "Package: apt") {
+		t.Errorf("dpkgList() = %q, want it to leave the apt package out", list)
+	}
+}
+
+func TestDpkgListKeepsTheParagraphAsItIs(t *testing.T) {
+	root := dpkgStage(t)
+	files := map[string]bool{filepath.Join(root, "bin/bash"): true}
+
+	list, err := dpkgList(root, files)
+	if err != nil {
+		t.Fatalf("dpkgList() error = %v", err)
+	}
+	if !strings.Contains(list, "Version: 5.2.15-2") {
+		t.Errorf("dpkgList() = %q, want it to keep the fields of the package", list)
+	}
+}
+
+func TestDpkgListFindsThePackageOfAnArchitecture(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "var/lib/dpkg/status",
+		"Package: libc6\nStatus: install ok installed\nArchitecture: arm64\nVersion: 2.36-9\n\n")
+	// A package of an architecture has no list of its own: the name holds
+	// the architecture.
+	writeStageFile(t, root, "var/lib/dpkg/info/libc6:arm64.list", "/usr/lib/aarch64-linux-gnu/libc.so.6\n")
+	files := map[string]bool{filepath.Join(root, "usr/lib/aarch64-linux-gnu/libc.so.6"): true}
+
+	list, err := dpkgList(root, files)
+	if err != nil {
+		t.Fatalf("dpkgList() error = %v", err)
+	}
+	if !strings.Contains(list, "Package: libc6") {
+		t.Errorf("dpkgList() = %q, want it to hold the libc6 package", list)
+	}
+}
+
+func TestDpkgListLeavesOutAPackageThatIsNotInstalled(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "var/lib/dpkg/status",
+		"Package: vim\nStatus: deinstall ok config-files\nArchitecture: amd64\nVersion: 9.0\n\n")
+	writeStageFile(t, root, "var/lib/dpkg/info/vim.list", "/usr/bin/vim\n")
+	files := map[string]bool{filepath.Join(root, "usr/bin/vim"): true}
+
+	list, err := dpkgList(root, files)
+	if err != nil {
+		t.Fatalf("dpkgList() error = %v", err)
+	}
+	if strings.Contains(list, "Package: vim") {
+		t.Errorf("dpkgList() = %q, want it to leave the removed package out", list)
+	}
+}
+
+func TestDpkgListFollowsALinkInAFolder(t *testing.T) {
+	root := stageRoot(t)
+	// On a current Debian /bin is a link to usr/bin, and the database
+	// holds the path as it was installed.
+	if err := os.MkdirAll(filepath.Join(root, "usr/bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/bin", filepath.Join(root, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	writeStageFile(t, root, "usr/bin/bash", "binary")
+	writeStageFile(t, root, "var/lib/dpkg/status",
+		"Package: bash\nStatus: install ok installed\nArchitecture: amd64\nVersion: 5.2.15-2\n\n")
+	writeStageFile(t, root, "var/lib/dpkg/info/bash.list", "/bin/bash\n")
+	files := map[string]bool{filepath.Join(root, "usr/bin/bash"): true}
+
+	list, err := dpkgList(root, files)
+	if err != nil {
+		t.Fatalf("dpkgList() error = %v", err)
+	}
+	if !strings.Contains(list, "Package: bash") {
+		t.Errorf("dpkgList() = %q, want it to hold the bash package", list)
+	}
+}
+
+func TestDpkgListWithoutADatabase(t *testing.T) {
+	list, err := dpkgList(stageRoot(t), map[string]bool{})
+	if err != nil {
+		t.Fatalf("dpkgList() error = %v", err)
+	}
+	if list != "" {
+		t.Errorf("dpkgList() = %q, want it to be empty", list)
 	}
 }

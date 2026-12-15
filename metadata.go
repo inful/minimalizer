@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,4 +101,137 @@ func (m osMeta) releaseFiles() []string {
 		files = append(files, m.releaseFile)
 	}
 	return files
+}
+
+// resolver turns a path of the stage into the path of the file it names.
+//
+// dpkg records the path as it was installed (/bin/bash) while the file lives
+// at /usr/bin/bash, because /bin is a link to usr/bin on a current Debian.
+// The folders are cached: a database holds many paths in few folders.
+type resolver struct {
+	root string
+	dirs map[string]string
+}
+
+func newResolver(root string) *resolver {
+	return &resolver{root: root, dirs: map[string]string{}}
+}
+
+// real returns the path of the file that path names. The folder is resolved
+// through the links of the stage, the name of the file is left as it is: the
+// database holds the name the package installed, and the package holds the
+// file under that name as well.
+func (r *resolver) real(path string) string {
+	dir, base := filepath.Split(path)
+	resolved, ok := r.dirs[dir]
+	if !ok {
+		resolved = r.resolveDir(dir)
+		r.dirs[dir] = resolved
+	}
+	if resolved == "" {
+		return filepath.Join(r.root, path)
+	}
+	return filepath.Join(resolved, base)
+}
+
+// resolveDir follows the links of a folder of the stage. It gives up when
+// the folder cannot be read: the file may be gone, and the path as it is
+// still names it.
+func (r *resolver) resolveDir(dir string) string {
+	resolved, err := filepath.EvalSymlinks(filepath.Join(r.root, dir))
+	if err != nil {
+		return ""
+	}
+	return resolved
+}
+
+// dpkgList returns the paragraphs of the dpkg packages that own a file of
+// the image, as they are in the database of the stage.
+//
+// The paragraphs are copied as they are, so every field a scanner reads
+// stays.
+func dpkgList(root string, files map[string]bool) (string, error) {
+	data, err := os.ReadFile(filepath.Join(root, dbDpkg))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading the package database: %w", err)
+	}
+	res := newResolver(root)
+	kept := make([]string, 0, len(files))
+	for _, paragraph := range strings.Split(string(data), "\n\n") {
+		name, arch, status := dpkgFields(paragraph)
+		if name == "" || !installed(status) {
+			continue
+		}
+		owned, err := dpkgOwned(root, name, arch)
+		if err != nil {
+			return "", err
+		}
+		if !anyOwned(owned, res, files) {
+			continue
+		}
+		kept = append(kept, paragraph)
+	}
+	return strings.Join(kept, "\n\n"), nil
+}
+
+// dpkgFields reads the name, the architecture and the status of a paragraph
+// of the database.
+func dpkgFields(paragraph string) (name, arch, status string) {
+	for _, line := range strings.Split(paragraph, "\n") {
+		key, value, ok := strings.Cut(line, ": ")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "Package":
+			name = value
+		case "Architecture":
+			arch = value
+		case "Status":
+			status = value
+		}
+	}
+	return name, arch, status
+}
+
+// installed reports whether the status of a package says that it is
+// installed. A package that was removed is still in the database, with the
+// files it had.
+func installed(status string) bool {
+	for _, word := range strings.Fields(status) {
+		if word == "deinstall" || word == "purge" {
+			return false
+		}
+	}
+	return true
+}
+
+// dpkgOwned returns the files of a package. A package of an architecture has
+// no list of its own: the name of the list holds the architecture.
+func dpkgOwned(root, name, arch string) ([]string, error) {
+	dir := filepath.Join(root, "var/lib/dpkg/info")
+	for _, file := range []string{name + ".list", name + ":" + arch + ".list"} {
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("reading the file list of %s: %w", name, err)
+		}
+		return strings.Fields(string(data)), nil
+	}
+	return nil, nil
+}
+
+// anyOwned reports whether one of the files of a package is in the image.
+func anyOwned(owned []string, res *resolver, files map[string]bool) bool {
+	for _, path := range owned {
+		if files[res.real(path)] {
+			return true
+		}
+	}
+	return false
 }
