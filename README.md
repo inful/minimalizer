@@ -87,7 +87,12 @@ Pin the tag of the version when the image has to be the same tomorrow:
 `ghcr.io/inful/minimalizer:0.1.0` names one release and does not move.
 
 To build the image yourself instead of pulling it: `docker build -t
-minimalizer-tool .` — the repository ships the Dockerfile for it.
+minimalizer-tool .` — the repository ships the Dockerfile for it. The image
+says `dev` as its version unless it is told otherwise:
+
+```bash
+docker build --build-arg VERSION="$(git describe --tags --always --dirty)" -t minimalizer-tool .
+```
 
 Or from a release archive (linux, on amd64, arm64 or armv7 - every release has
 a `checksums.txt` next to the archives):

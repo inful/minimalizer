@@ -340,6 +340,24 @@ func TestDpkgListWithoutADatabase(t *testing.T) {
 	}
 }
 
+func TestDpkgListFindsAPackageWhoseFileHasASpaceInItsName(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "var/lib/dpkg/status",
+		"Package: weird\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.0\n\n")
+	// A path of a package can hold a space: the file list holds one path per
+	// line, not one word per line.
+	writeStageFile(t, root, "var/lib/dpkg/info/weird.list", "/opt/My App\n")
+	files := map[string]bool{filepath.Join(root, "opt/My App"): true}
+
+	list, err := dpkgList(root, files)
+	if err != nil {
+		t.Fatalf("dpkgList() error = %v", err)
+	}
+	if !strings.Contains(list, "Package: weird") {
+		t.Errorf("dpkgList() = %q, want it to hold the weird package", list)
+	}
+}
+
 func TestApkListKeepsThePackagesOfTheImage(t *testing.T) {
 	root := stageRoot(t)
 	installed := "C:Q1aaa=\nP:busybox\nV:1.36.1-r2\nF:bin\nR:busybox\n\n" +
@@ -482,6 +500,82 @@ func TestWriteOSMetadataOfAnUnknownStage(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(tree, "var/lib/dpkg/status")); !os.IsNotExist(err) {
 		t.Errorf("the package list is in the tree, want it to be left out: %v", err)
+	}
+}
+
+func TestWriteOSMetadataKeepsThePackagesOfAnEarlierRun(t *testing.T) {
+	root := dpkgStage(t)
+	writeStageFile(t, root, "bin/bash", "binary")
+	writeStageFile(t, root, "bin/cp", "binary")
+	tree := stageRoot(t)
+
+	// The first run packages bash into the tree.
+	libs := []lib{{kind: kindLib, dest: "/bin/bash", src: filepath.Join(root, "bin/bash")}}
+	if err := writeOSMetadata(root, tree, libs, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+	// The second run packages cp into the same tree. The tree keeps the
+	// files of the first run, so the list has to keep its packages too.
+	libs = []lib{{kind: kindLib, dest: "/bin/cp", src: filepath.Join(root, "bin/cp")}}
+	if err := writeOSMetadata(root, tree, libs, nil); err != nil {
+		t.Fatalf("writeOSMetadata() error = %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(tree, "var/lib/dpkg/status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Package: bash") {
+		t.Errorf("the package list = %q, want it to hold the bash package of the first run", data)
+	}
+	if !strings.Contains(string(data), "Package: coreutils") {
+		t.Errorf("the package list = %q, want it to hold the coreutils package of the second run", data)
+	}
+}
+
+func TestWriteOSMetadataSaysHowManyPackagesTheImageHolds(t *testing.T) {
+	root := dpkgStage(t)
+	writeStageFile(t, root, "etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n")
+	writeStageFile(t, root, "bin/bash", "binary")
+	tree := stageRoot(t)
+
+	libs := []lib{{kind: kindLib, dest: "/bin/bash", src: filepath.Join(root, "bin/bash")}}
+	out := captureStderr(t, func() {
+		if err := writeOSMetadata(root, tree, libs, nil); err != nil {
+			t.Fatalf("writeOSMetadata() error = %v", err)
+		}
+	})
+	if !strings.Contains(out, "1 packages of the debian stage") {
+		t.Errorf("the message = %q, want it to name the package of the image", out)
+	}
+}
+
+func TestWriteOSMetadataWarnsWhenTheStageHasNoDatabase(t *testing.T) {
+	root := stageRoot(t)
+	writeStageFile(t, root, "etc/os-release", "ID=debian\nVERSION_ID=\"12\"\n")
+	tree := stageRoot(t)
+
+	out := captureStderr(t, func() {
+		if err := writeOSMetadata(root, tree, nil, nil); err != nil {
+			t.Fatalf("writeOSMetadata() error = %v", err)
+		}
+	})
+	if !strings.Contains(out, "the stage holds no package database") {
+		t.Errorf("the message = %q, want it to say that the stage has no database", out)
+	}
+}
+
+func TestWriteOSMetadataWarnsWhenTheImageHoldsNoPackage(t *testing.T) {
+	root := dpkgStage(t)
+	tree := stageRoot(t)
+
+	out := captureStderr(t, func() {
+		if err := writeOSMetadata(root, tree, nil, nil); err != nil {
+			t.Fatalf("writeOSMetadata() error = %v", err)
+		}
+	})
+	if !strings.Contains(out, "the image holds no package of the stage") {
+		t.Errorf("the message = %q, want it to say that the image holds no package", out)
 	}
 }
 

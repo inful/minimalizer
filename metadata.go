@@ -77,16 +77,7 @@ func detectOSMeta(root string) osMeta {
 // Every distribution of the Ubuntu family ships one, and only Ubuntu says
 // so in it.
 func isUbuntu(root string) bool {
-	data, err := os.ReadFile(filepath.Join(root, releaseFileUbuntu))
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) == "DISTRIB_ID=Ubuntu" {
-			return true
-		}
-	}
-	return false
+	return releaseValue(filepath.Join(root, releaseFileUbuntu), "DISTRIB_ID") == "Ubuntu"
 }
 
 // stageHas reports whether the stage holds a file.
@@ -98,13 +89,20 @@ func stageHas(root, path string) bool {
 // osReleaseID reads the ID of an os-release file. It is empty when the file
 // is not there or holds no ID.
 func osReleaseID(path string) string {
+	return releaseValue(path, "ID")
+}
+
+// releaseValue reads the value of a key of a KEY=VALUE file of the stage,
+// like /etc/os-release or /etc/lsb-release. It is empty when the file is not
+// there or holds no key.
+func releaseValue(path, key string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(key) != "ID" {
+		k, value, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != key {
 			continue
 		}
 		return strings.Trim(strings.TrimSpace(value), `"'`)
@@ -234,6 +232,9 @@ func installed(status string) bool {
 
 // dpkgOwned returns the files of a package. A package of an architecture has
 // no list of its own: the name of the list holds the architecture.
+//
+// The list holds one path per line, and a path can hold a space, so the
+// lines are not split into words.
 func dpkgOwned(root, name, arch string) ([]string, error) {
 	dir := filepath.Join(root, "var/lib/dpkg/info")
 	for _, file := range []string{name + ".list", name + ":" + arch + ".list"} {
@@ -244,7 +245,13 @@ func dpkgOwned(root, name, arch string) ([]string, error) {
 			}
 			return nil, fmt.Errorf("reading the file list of %s: %w", name, err)
 		}
-		return strings.Fields(string(data)), nil
+		var owned []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				owned = append(owned, line)
+			}
+		}
+		return owned, nil
 	}
 	return nil, nil
 }
@@ -351,6 +358,9 @@ func packagedFiles(libs []lib, binaries []string) map[string]bool {
 //
 // A stage without a package database is not an error: the release file is
 // still written, and the tool says that a scanner finds no packages.
+//
+// root is the stage: "/" in a build, a folder in the tests. The paths of the
+// packaged files are absolute in the stage, so they are absolute in root.
 func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 	meta := detectOSMeta(root)
 	for _, path := range meta.releaseFiles() {
@@ -374,11 +384,14 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 	if err != nil {
 		return err
 	}
+	if meta.dbSource == "" || !stageHas(root, meta.dbSource) {
+		fmt.Fprintf(os.Stderr, "minimalizer: warning: the stage holds no package database, a scanner finds no OS packages in the image\n")
+		return nil
+	}
+	// The tree can be filled by more than one run, and it keeps the files of
+	// the runs before it: the list has to name their packages too.
+	list = mergePackageLists(existingList(tree, meta.imagePath), list)
 	if strings.TrimSpace(list) == "" {
-		if meta.dbSource == "" {
-			fmt.Fprintf(os.Stderr, "minimalizer: warning: the stage holds no package database, a scanner finds no OS packages in the image\n")
-			return nil
-		}
 		fmt.Fprintf(os.Stderr, "minimalizer: warning: the image holds no package of the stage, a scanner finds no OS packages\n")
 		return nil
 	}
@@ -389,11 +402,68 @@ func writeOSMetadata(root, tree string, libs []lib, binaries []string) error {
 	if err := os.WriteFile(dst, []byte(list), 0o644); err != nil {
 		return fmt.Errorf("writing %s: %w", dst, err)
 	}
-	packages := len(strings.Split(list, "\n\n"))
+	packages := len(splitParagraphs(list))
 	if meta.distro == "" {
 		fmt.Fprintf(os.Stderr, "minimalizer: the image holds %d packages of the stage\n", packages)
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "minimalizer: the image holds %d packages of the %s stage\n", packages, meta.distro)
 	return nil
+}
+
+// existingList reads the package list the tree already holds. It is empty
+// when the tree holds none.
+func existingList(tree, path string) string {
+	data, err := os.ReadFile(filepath.Join(tree, path))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// mergePackageLists puts the paragraphs of two package lists together.
+//
+// A package of both lists is the one of the new list: its file is the one
+// the tree holds, because the new run copied it over the old one.
+func mergePackageLists(old, list string) string {
+	newParagraphs := splitParagraphs(list)
+	names := make(map[string]bool, len(newParagraphs))
+	for _, paragraph := range newParagraphs {
+		names[packageName(paragraph)] = true
+	}
+	paragraphs := make([]string, 0, len(newParagraphs))
+	for _, paragraph := range splitParagraphs(old) {
+		if names[packageName(paragraph)] {
+			continue
+		}
+		paragraphs = append(paragraphs, paragraph)
+	}
+	return strings.Join(append(paragraphs, newParagraphs...), "\n\n")
+}
+
+// splitParagraphs splits a package list into its paragraphs, one per
+// package. A list without a package has no paragraph.
+func splitParagraphs(list string) []string {
+	var paragraphs []string
+	for _, paragraph := range strings.Split(list, "\n\n") {
+		if strings.TrimSpace(paragraph) == "" {
+			continue
+		}
+		paragraphs = append(paragraphs, paragraph)
+	}
+	return paragraphs
+}
+
+// packageName is the name of the package a paragraph describes: the Package
+// field of a dpkg paragraph, the P field of an apk one.
+func packageName(paragraph string) string {
+	for _, line := range strings.Split(paragraph, "\n") {
+		if name, ok := strings.CutPrefix(line, "Package: "); ok {
+			return name
+		}
+		if name, ok := strings.CutPrefix(line, "P:"); ok {
+			return name
+		}
+	}
+	return ""
 }

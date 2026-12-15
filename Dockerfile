@@ -8,7 +8,12 @@
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /minimalizer .
+# The version the tool prints. It is a build argument, because the git
+# folder is not in the build context:
+#
+#   docker build --build-arg VERSION="$(git describe --tags --always --dirty)" -t minimalizer-tool .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /minimalizer .
 
 FROM scratch
 COPY --from=build /minimalizer /minimalizer
